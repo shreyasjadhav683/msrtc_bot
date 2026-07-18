@@ -126,7 +126,7 @@ def generate_html_table(all_results, report_date):
         if not buses:
             html += "<p>No buses found for this route.</p>"
             continue
-        html += \"\"\"
+        html += """
         <table>
             <thead>
                 <tr>
@@ -135,7 +135,7 @@ def generate_html_table(all_results, report_date):
                 </tr>
             </thead>
             <tbody>
-        \"\"\"
+        """
         for b in buses:
             avail = b.get('available_seats', 0)
             avail_class = "avail-high" if (isinstance(avail, int) and avail >= 10) else "avail-low"
