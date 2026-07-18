@@ -70,10 +70,10 @@ CONFIG = {
 
     # Source stops - use short code for autocomplete search
     "from_stops": [
-        {"code": "MCT",   "label": "MUMBAI CENTRAL"},
-        {"code": "BVINC", "label": "BORIVALI NANCY COLONY"},
-        {"code": "KNN",   "label": "KURLA NEHRU NAGAR"},
-        {"code": "PRL",   "label": "PAREL"},
+        {"code": "MCT",   "label": "MUMBAI CENTRAL", "match": "MUMBAI CENTRAL"},
+        {"code": "BVINC", "label": "BORIVALI NANCY COLONY", "match": "BORIVALI"},
+        {"code": "KNN",   "label": "KURLA NEHRU NAGAR", "match": "KURLA"},
+        {"code": "PRL",   "label": "PAREL", "match": "PAREL"},
     ],
 
     # Destination stop — use the short code shown in the dropdown
@@ -312,7 +312,8 @@ async def fill_autocomplete(page, field_id: str, search_code: str, label: str,
 
 
 
-async def search_route(page, from_code: str, from_label: str, to_code: str, to_label: str, date_str: str) -> dict:
+async def search_route(page, from_code: str, from_label: str, from_match: str,
+                       to_code: str, to_label: str, to_match: str, date_str: str) -> dict:
     """Search one route and return structured result."""
     print(f"\n   Searching: {from_label} -> {to_label}  [{date_str}]")
 
@@ -331,14 +332,14 @@ async def search_route(page, from_code: str, from_label: str, to_code: str, to_l
 
     # ── Fill FROM ──────────────────────────────────────────────────────
     print(f"   Filling FROM: {from_code}")
-    await fill_autocomplete(page, "search:fromStopPojo_input", from_code, from_label)
+    await fill_autocomplete(page, "search:fromStopPojo_input", from_code, from_label,
+                            exact_match=from_match)
 
     # Wait for any AJAX update triggered by FROM selection before touching TO
     await page.wait_for_timeout(2500)
 
     # ── Fill TO ─────────────────────────────────────────────────────────
     print(f"   Filling TO: {to_code}")
-    to_match = CONFIG.get("to_match", "")
     await fill_autocomplete(page, "search:toStopPojo_input", to_code, to_label,
                             exact_match=to_match)
 
@@ -726,6 +727,7 @@ async def main():
             # ── SEARCH ROUTES ──
             to_code = CONFIG["to_code"]
             to_label = CONFIG["to_label"]
+            to_match = CONFIG.get("to_match", "")
 
             for stop in CONFIG["from_stops"]:
                 # Check if we should abort early
@@ -737,23 +739,25 @@ async def main():
                 if swap_locations:
                     search_from_code = to_code
                     search_from_label = to_label
+                    search_from_match = to_match
                     search_to_code = stop["code"]
                     search_to_label = stop["label"]
+                    search_to_match = stop.get("match", stop["label"].split()[0])
                 else:
                     search_from_code = stop["code"]
                     search_from_label = stop["label"]
+                    search_from_match = stop.get("match", stop["label"].split()[0])
                     search_to_code = to_code
                     search_to_label = to_label
+                    search_to_match = to_match
                     
                 key = f"{search_from_label} -> {search_to_label}"
                 try:
                     result = await search_route(
                         page,
-                        from_code=search_from_code,
-                        from_label=search_from_label,
-                        to_code=search_to_code,
-                        to_label=search_to_label,
-                        date_str=date_str,
+                        search_from_code, search_from_label, search_from_match,
+                        search_to_code, search_to_label, search_to_match,
+                        date_str
                     )
                     all_results.append(result)
                 except Exception as ex:
