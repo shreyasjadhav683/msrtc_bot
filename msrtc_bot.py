@@ -537,8 +537,11 @@ async def main():
     ensure_output_dir()
 
     async with async_playwright() as pw:
+        # Check if we are running in a cloud environment (like Render)
+        is_cloud = os.environ.get('RENDER') is not None
+        
         browser = await pw.chromium.launch(
-            headless=False,
+            headless=is_cloud or True, # Default to headless for stability
             slow_mo=60,
             args=["--disable-blink-features=AutomationControlled", "--start-maximized"],
         )
