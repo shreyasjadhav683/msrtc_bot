@@ -37,13 +37,17 @@ except ImportError:
 
 try:
     from reportlab.lib.pagesizes import letter
-    from reportlab.pdfgen import canvas
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib import colors
 except ImportError:
     print("ReportLab not found. Installing...")
     import subprocess
     subprocess.check_call([sys.executable, "-m", "pip", "install", "reportlab"])
     from reportlab.lib.pagesizes import letter
-    from reportlab.pdfgen import canvas
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib import colors
 
 import time
 import base64
@@ -98,28 +102,114 @@ def ensure_output_dir():
     Path(CONFIG["output_dir"]).mkdir(exist_ok=True)
 
 
-def generate_pdf_report(report_text: str, pdf_path: str):
-    """Generates a PDF from the raw text report using reportlab."""
-    c = canvas.Canvas(pdf_path, pagesize=letter)
-    width, height = letter
-    c.setFont("Courier", 10)
+def generate_html_table(all_results, report_date):
+    html = f"""
+    <html>
+    <head>
+    <style>
+        body {{ font-family: Arial, sans-serif; color: #333; }}
+        h2 {{ color: #2563eb; }}
+        table {{ border-collapse: collapse; width: 100%; margin-bottom: 30px; font-size: 13px; text-align: left; }}
+        th {{ background-color: #f1f5f9; padding: 10px; border-bottom: 2px solid #cbd5e1; }}
+        td {{ padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }}
+        tr:nth-child(even) {{ background-color: #f8fafc; }}
+        .avail-high {{ color: #16a34a; font-weight: bold; }}
+        .avail-low {{ color: #dc2626; font-weight: bold; }}
+    </style>
+    </head>
+    <body>
+    <h2>MSRTC Bus Availability - {report_date}</h2>
+    """
+    for res in all_results:
+        html += f"<h3>{res['from']} ➔ {res['to']}</h3>"
+        buses = res.get('buses', [])
+        if not buses:
+            html += "<p>No buses found for this route.</p>"
+            continue
+        html += \"\"\"
+        <table>
+            <thead>
+                <tr>
+                    <th>Service</th><th>Type</th><th>Dep.</th><th>Arr.</th>
+                    <th>Duration</th><th>Fare</th><th>Avail</th><th>Booked</th>
+                </tr>
+            </thead>
+            <tbody>
+        \"\"\"
+        for b in buses:
+            avail = b.get('available_seats', 0)
+            avail_class = "avail-high" if (isinstance(avail, int) and avail >= 10) else "avail-low"
+            html += f"""
+                <tr>
+                    <td><strong>{b.get('service_id', '')}</strong></td>
+                    <td>{b.get('type', '')}</td>
+                    <td>{b.get('departure', '')}</td>
+                    <td>{b.get('arrival', '')}</td>
+                    <td>{str(b.get('duration', '')).replace(' HRS', '')}</td>
+                    <td>{str(b.get('fare', '')).replace('Rs.', '₹')}</td>
+                    <td class="{avail_class}">{avail}</td>
+                    <td>{b.get('booked_seats', '')}</td>
+                </tr>
+            """
+        html += "</tbody></table>"
+    html += "</body></html>"
+    return html
+
+
+def generate_pdf_report(all_results, report_date, pdf_path):
+    """Generates a nicely formatted tabular PDF report using reportlab platypus."""
+    doc = SimpleDocTemplate(pdf_path, pagesize=letter)
+    elements = []
+    styles = getSampleStyleSheet()
     
-    # Simple pagination
-    lines = report_text.split('\n')
-    y = height - 40
-    for line in lines:
-        if y < 40:
-            c.showPage()
-            c.setFont("Courier", 10)
-            y = height - 40
-            
-        c.drawString(40, y, line)
-        y -= 12
+    elements.append(Paragraph(f"MSRTC Bus Availability Report", styles['Heading1']))
+    elements.append(Paragraph(f"Target Date: {report_date}", styles['Normal']))
+    elements.append(Spacer(1, 20))
+    
+    for res in all_results:
+        route_title = f"{res['from']} ➔ {res['to']}"
+        elements.append(Paragraph(route_title, styles['Heading2']))
         
-    c.save()
+        buses = res.get('buses', [])
+        if not buses:
+            elements.append(Paragraph("No buses found.", styles['Normal']))
+            elements.append(Spacer(1, 15))
+            continue
+            
+        data = [['Service ID', 'Type', 'Dep', 'Arr', 'Duration', 'Fare', 'Avail', 'Booked']]
+        for b in buses:
+            data.append([
+                b.get('service_id', ''),
+                b.get('type', ''),
+                b.get('departure', ''),
+                b.get('arrival', ''),
+                str(b.get('duration', '')).replace(' HRS', ''),
+                str(b.get('fare', '')).replace('Rs.', 'Rs '),
+                str(b.get('available_seats', '')),
+                str(b.get('booked_seats', ''))
+            ])
+            
+        t = Table(data, repeatRows=1)
+        t.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1e293b')),
+            ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTSIZE', (0, 0), (-1, 0), 10),
+            ('BOTTOMPADDING', (0, 0), (-1, 0), 8),
+            ('BACKGROUND', (0, 1), (-1, -1), colors.HexColor('#f8fafc')),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+            ('FONTSIZE', (0, 1), (-1, -1), 8),
+            ('ALIGN', (6, 1), (6, -1), 'CENTER'),
+        ]))
+        
+        elements.append(t)
+        elements.append(Spacer(1, 20))
+        
+    doc.build(elements)
 
 
-def send_email_with_pdf(pdf_path: str, report_date: str):
+def send_email_with_pdf(pdf_path: str, report_date: str, html_body: str):
     """Sends the PDF as an email attachment using the Brevo REST API."""
     api_key = CONFIG.get("brevo_api_key")
     if not api_key or api_key.startswith("YOUR_"):
@@ -144,13 +234,8 @@ def send_email_with_pdf(pdf_path: str, report_date: str):
         "sender": {"email": CONFIG["sender_email"]},
         "to": [{"email": CONFIG["receiver_email"]}],
         "subject": f"MSRTC Bus Availability Report - {report_date}",
-        "htmlContent": f"<p>Please find the latest MSRTC bus availability report for {report_date} attached.</p>",
-        "attachment": [
-            {
-                "content": b64_pdf,
-                "name": Path(pdf_path).name
-            }
-        ]
+        "htmlContent": html_body,
+        "attachment": [{"content": b64_pdf, "name": f"msrtc_report_{report_date.replace('/', '-')}.pdf"}]
     }
     
     try:
@@ -709,18 +794,19 @@ async def main():
             f, ensure_ascii=False, indent=2
         )
 
-    with open(txt_file, "w", encoding="utf-8") as f:
+    with open(txt_file, 'w', encoding='utf-8') as f:
         f.write(report)
 
-    # Generate PDF
-    generate_pdf_report(report, pdf_file)
+    # Generate tabular PDF and HTML
+    generate_pdf_report(all_results, date_str, pdf_file)
+    html_body = generate_html_table(all_results, date_str)
 
     print(f"\n  Saved JSON   : {json_file}")
     print(f"  Saved Text   : {txt_file}")
     print(f"  Saved PDF    : {pdf_file}")
 
     # Send Email
-    send_email_with_pdf(pdf_file, date_str)
+    send_email_with_pdf(pdf_file, date_str, html_body)
 
 
 def run_continuously():
