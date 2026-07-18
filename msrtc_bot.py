@@ -13,6 +13,13 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
+# Global flag to control the continuous loop
+bot_active = False
+
+# Global state to track email dispatches for the frontend
+last_email_time = None
+last_email_status = None
+
 # Fix Windows console encoding for special characters
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -52,8 +59,10 @@ except ImportError:
 CONFIG = {
     "url": "https://npublic.msrtcors.com/reservation-home",
     "login_url": "https://npublic.msrtcors.com/reservation-home",
-    "email": "shreyasjadhav684@gmail.com",
-    "password": "Shreyasj@8019",
+    
+    # MSRTC Credentials
+    "email": os.environ.get("MSRTC_EMAIL", ""),
+    "password": os.environ.get("MSRTC_PASSWORD", ""),
 
     # Source stops - use short code for autocomplete search
     "from_stops": [
@@ -145,12 +154,20 @@ def send_email_with_pdf(pdf_path: str, report_date: str):
     }
     
     try:
-        response = requests.post(url, json=payload, headers=headers)
-        if response.status_code in (200, 201, 202):
-            print("   ✓ Email sent successfully via API!")
-        else:
-            print(f"   ❌ Failed to send email via API. Status Code: {response.status_code}")
-            print(f"   Response: {response.text}")
+        response = requests.post(url, headers=headers, json=payload)
+        response.raise_for_status()
+        print("   ✓ Email sent successfully via API!")
+        
+        # Update global state for the frontend
+        globals()['last_email_time'] = datetime.now().strftime('%I:%M %p')
+        globals()['last_email_status'] = 'success'
+        
+    except requests.exceptions.RequestException as e:
+        print(f"   ✗ Failed to send email via API: {e}")
+        globals()['last_email_time'] = datetime.now().strftime('%I:%M %p')
+        globals()['last_email_status'] = 'failed'
+        if hasattr(e, 'response') and e.response is not None:
+            print(f"   Response: {e.response.text}")
     except Exception as e:
         print(f"   ❌ Exception while sending email: {e}")
 
@@ -561,18 +578,30 @@ async def main():
             await page.wait_for_timeout(1500)
 
             print("[LOGIN] Entering credentials...")
+            
+            # Fetch credentials securely
+            login_email = CONFIG.get("msrtc_email") or CONFIG.get("email")
+            login_pass = CONFIG.get("msrtc_password") or CONFIG.get("password")
+            
+            # Decrypt if Base64 encoded (security by obfuscation)
+            try:
+                if login_pass and login_pass.endswith('='):
+                    login_pass = base64.b64decode(login_pass).decode('utf-8')
+            except Exception:
+                pass
+            
             # Username field — use partial ID match since the prefix number can change
             user_inp = page.locator('input[id$=":user-input"]')
             await user_inp.wait_for(state="visible", timeout=10000)
             await user_inp.click()
-            await user_inp.fill(CONFIG["email"])
+            await user_inp.fill(login_email)
             await page.wait_for_timeout(400)
 
             # Password field
             pw_inp = page.locator('input[id$=":otp"]')
             await pw_inp.wait_for(state="visible", timeout=8000)
             await pw_inp.click()
-            await pw_inp.fill(CONFIG["password"])
+            await pw_inp.fill(login_pass)
             await page.wait_for_timeout(400)
 
             # Login submit button
@@ -611,6 +640,11 @@ async def main():
             to_label = CONFIG["to_label"]
 
             for stop in CONFIG["from_stops"]:
+                # Check if we should abort early
+                if not globals().get('bot_active', True):
+                    print("Bot stopped mid-search by user.")
+                    break
+
                 # If swapped, the TO stop is FROM and the FROM stops are TO
                 if swap_locations:
                     search_from_code = to_code
@@ -688,28 +722,42 @@ async def main():
 
 def run_continuously():
     """Runs the main bot logic in an infinite loop based on the interval."""
+    global bot_active
+    bot_active = True
+    
     interval_mins = CONFIG.get("run_interval_minutes", 30)
     
-    while True:
-        print(f"\n============================================================")
-        print(f"  Scheduled Run Starting: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        print(f"============================================================")
+    while bot_active:
+        # Reload the latest config from disk so UI updates take effect immediately
+        try:
+            with open("config.json", "r") as f:
+                latest_config = json.load(f)
+            CONFIG.update(latest_config)
+        except Exception as e:
+            print(f"Failed to reload config: {e}")
+        
+        interval_mins = CONFIG.get("run_interval_minutes", 30)
+        
+        print(f"\n{'='*60}\n  Scheduled Run Starting: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{'='*60}")
         
         try:
             asyncio.run(main())
-        except KeyboardInterrupt:
-            print("\nBot stopped by user.")
-            break
         except Exception as e:
             print(f"\nUncaught error during run: {e}")
             
-        print(f"\n[SLEEP] Waiting {interval_mins} minutes until next run...")
-        try:
-            time.sleep(interval_mins * 60)
-        except KeyboardInterrupt:
-            print("\nBot stopped by user during sleep.")
+        if not bot_active:
             break
-
+            
+        print(f"\n[SLEEP] Waiting {interval_mins} minutes until next run...")
+        
+        # Sleep in 1-second increments so we can interrupt it instantly
+        sleep_seconds = interval_mins * 60
+        for _ in range(sleep_seconds):
+            if not bot_active:
+                break
+            time.sleep(1)
+            
+    print("\nBot stopped by user.")
 
 if __name__ == "__main__":
     run_continuously()
